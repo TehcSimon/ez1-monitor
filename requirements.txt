@@ -3,4 +3,4 @@ uvicorn==0.54.0
 apsystems-ez1==2.7.0
 aiosqlite==0.22.1
 prometheus-client==0.26.0
-httpx==0.28.1
+httpx==0.29.0
