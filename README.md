@@ -345,7 +345,7 @@ The card below the period tiles follows the day picked in the day chart.
 
 **Expected vs. actual and today's projection** need nothing but your own
 history: the expectation is what clear days have recently delivered at each time of
-day (the 90th percentile of the last three weeks, from 7 recorded days on), so
+day (the 90th percentile of the last two weeks, from 7 recorded days on), so
 it needs no module data and already contains recurring shading such as a
 privacy screen. The projection extrapolates the rest of the day from how today
 compares to the expectation so far, once 10 % of the expected energy is in.
@@ -356,12 +356,17 @@ your building. Heights come from OpenStreetMap, where most buildings have none
 and are estimated from their type; `SITE_FLOORS` sets your own.
 
 **The weather forecast** needs `WEATHER_ENABLED=true` on top of
-`SITE_ADDRESS`. The same three weeks then also teach how much your plant
+`SITE_ADDRESS`. The same two weeks then also teach how much your plant
 delivers per W/m² of forecast radiation at each time of day. That turns the
 forecast into a curve for the rest of today, a projection from the start of the
 day and an estimate for tomorrow. The earlier it is, the more the forecast
 counts against how the day has gone so far; from midday on they count half
 each. Without a recent forecast the card falls back to your own history.
+The radiation is the mean of five global weather models (DWD ICON, ECMWF,
+NOAA GFS, Météo-France and the UK Met Office). Which single model does best
+changes from place to place and month to month, and the mean stays close to
+the best. Weather symbols and temperature come from Open-Meteo's own choice
+for your place.
 The scene also draws each hour's weather along the sun's path: clouds, rain,
 snow, a thunderstorm, and a veil of fog over the map. The cloud button next to
 the compass rose hides it.
@@ -369,18 +374,25 @@ the compass rose hides it.
 <details>
 <summary><b>How accurate is the projection?</b></summary>
 
-Tested on 139 days of one plant from June to November, each day estimated only
+Tested on 153 days of one plant from July to November, each day estimated only
 from the days before it and with the forecast as it was published a day
 earlier:
 
 | Median error of the day's total | Before sunrise | After 10 % | 25 % | 50 % | 75 % of a clear day's energy |
 |---|---|---|---|---|---|
-| History only | – | 28 % | 16 % | 8 % | 4 % |
-| With forecast | 16 % | 14 % | 12 % | 7 % | 4 % |
+| History only | – | 29 % | 16 % | 9 % | 4 % |
+| With forecast | 11 % | 11 % | 9 % | 7 % | 3 % |
 
 The forecast helps most in the morning and on changeable days; from midday on
-the two are about equal. For tomorrow the median error is 16 %, and one day in
-ten is off by more than 56 % (123 % for the average of the last three weeks).
+the two are about equal. For tomorrow the median error is 11 %, and one day in
+ten is off by more than 38 % (147 % for the average of the last two weeks).
+With Open-Meteo's single model for this place instead of the mean of five it
+was 17 % and 59 %.
+
+In October and November the estimate for tomorrow ran about 9 % high: what
+this plant delivers per W/m² falls as the sun sinks into the shade of its
+surroundings, and the last two weeks always lag a little behind. In spring it
+should turn the other way.
 
 </details>
 

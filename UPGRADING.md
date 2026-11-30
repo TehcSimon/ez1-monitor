@@ -31,6 +31,24 @@ are idempotent. Only these releases do anything noticeable on first start:
 
 The rest of this file is the release history, newest first.
 
+## From v1.15.4 to v1.15.5
+
+No manual steps, no database changes.
+
+- **A closer estimate from the weather forecast.** The radiation is now the
+  mean of five global weather models (DWD ICON, ECMWF, NOAA GFS, Météo-France,
+  UK Met Office) instead of Open-Meteo's single choice for the place, and the
+  plant's curves are learned from the last two weeks instead of three. On 153
+  days of one plant the median error of the estimate for tomorrow fell from
+  15 to 11 %, and one day in ten is off by more than 38 % instead of 61 %.
+  Before sunrise the median error for today fell from 16 to 11 %. Weather
+  symbols and the outside temperature still come from Open-Meteo's choice.
+  Should Open-Meteo ever refuse one of the models, the monitor logs a warning
+  and asks for its choice alone.
+- **`weather.json` is fetched anew** on the first start, because the old one
+  holds a single model. The past two weeks come with it, so the estimates
+  switch over at once.
+
 ## From v1.15.3 to v1.15.4
 
 No manual steps, no database changes.
