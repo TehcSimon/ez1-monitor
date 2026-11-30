@@ -13,10 +13,21 @@ The answer also holds the past days, because yield_curve.py learns from them
 how much of the forecast radiation reaches this plant. It is kept next to the
 database, so restarting the container costs no extra request.
 
-    hourly.time                 epoch seconds, the END of each hour
-    hourly.shortwave_radiation  W/m², mean over the hour before that time
-    hourly.weather_code         WMO code, also drawn hour by hour into the scene
-    hourly.temperature_2m       °C
+One request asks several weather models at once, and the radiation is the mean
+of RADIATION_MODELS. Which single model does best differs from place to place
+and month to month, and there is no telling in advance. The mean of several is
+reliably close to the best, because their errors partly cancel (the numbers
+are in yield_curve.py). Weather symbols and temperature can't be averaged, a
+mean of two WMO codes is no code, so they come from Open-Meteo's own pick for
+the place. Every column carries its model's name:
+
+    hourly.time                            epoch seconds, the END of each hour
+    hourly.shortwave_radiation_<model>     W/m², mean over the hour before that time
+    hourly.weather_code_best_match         WMO code, also drawn hour by hour into the scene
+    hourly.temperature_2m_best_match       °C
+
+Should Open-Meteo refuse the model list (a model renamed or retired), the
+monitor asks for its pick alone, whose columns carry no model name.
 """
 from __future__ import annotations
 
@@ -39,7 +50,14 @@ logger = logging.getLogger(__name__)
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 WEATHER_CACHE_FILE = "weather.json"
-CACHE_VERSION = 1
+# 2: the radiation is the mean of RADIATION_MODELS. An older cache is dropped,
+# so the first start after the upgrade fetches the mean right away.
+CACHE_VERSION = 2
+
+# All of them global, so the mean works anywhere on earth.
+RADIATION_MODELS = ("icon_seamless", "ecmwf_ifs025", "gfs_seamless", "meteofrance_seamless", "ukmo_seamless")
+# Open-Meteo's own pick for the place, for weather symbols and temperature.
+SYMBOL_MODEL = "best_match"
 
 POLL_INTERVAL_S = 3600
 # Same backoff as co2.py: 5 min, then 10 / 20 / 40, capped at the interval.
@@ -69,21 +87,43 @@ class WeatherState:
     radiation: list = field(default_factory=list)
     codes: list = field(default_factory=list)
     temperatures: list = field(default_factory=list)
+    # Set once Open-Meteo has refused the model list; until the next start
+    # only its pick is asked for.
+    one_model: bool = False
+
+
+def _mean(values) -> Optional[float]:
+    present = [v for v in values if v is not None]
+    return round(sum(present) / len(present), 1) if present else None
 
 
 def parse_forecast(payload) -> Optional[dict]:
-    """The hourly columns of an answer, or None if it isn't usable."""
+    """The hourly columns of an answer, or None if it isn't usable.
+
+    The radiation of each hour is the mean over the models that have a value
+    for it, so a model missing an hour, or a whole run, leaves the others. An
+    answer to the single-model request has no model names and is taken as is.
+    """
     try:
         hourly = payload["hourly"]
+        times = hourly["time"]
+        if "shortwave_radiation" in hourly:
+            radiation, suffix = list(hourly["shortwave_radiation"]), ""
+        else:
+            models = [hourly[f"shortwave_radiation_{m}"] for m in RADIATION_MODELS
+                      if f"shortwave_radiation_{m}" in hourly]
+            if not models or any(len(m) != len(times) for m in models):
+                return None
+            radiation, suffix = [_mean(hour) for hour in zip(*models)], f"_{SYMBOL_MODEL}"
         columns = {
-            "times": hourly["time"],
-            "radiation": hourly["shortwave_radiation"],
-            "codes": hourly["weather_code"],
-            "temperatures": hourly["temperature_2m"],
+            "times": times,
+            "radiation": radiation,
+            "codes": hourly["weather_code" + suffix],
+            "temperatures": hourly["temperature_2m" + suffix],
         }
+        if not times or len({len(c) for c in columns.values()}) != 1:
+            return None
     except (KeyError, TypeError):
-        return None
-    if not columns["times"] or len({len(c) for c in columns.values()}) != 1:
         return None
     return columns
 
@@ -174,15 +214,27 @@ def save_cache(state: WeatherState) -> None:
         logger.warning(f"Weather: could not write the cache ({type(e).__name__})")
 
 
-async def poll_once(state: WeatherState, client: httpx.AsyncClient) -> bool:
-    """One request. Updates the state in place. Returns True on success."""
+def _request_params(state: WeatherState) -> dict:
     params = {
         "latitude": state.lat, "longitude": state.lon, "timeformat": "unixtime",
         "hourly": "shortwave_radiation,weather_code,temperature_2m",
         "past_days": PAST_DAYS, "forecast_days": FORECAST_DAYS,
     }
+    if not state.one_model:
+        params["models"] = ",".join((SYMBOL_MODEL, *RADIATION_MODELS))
+    return params
+
+
+async def poll_once(state: WeatherState, client: httpx.AsyncClient) -> bool:
+    """One request, two if Open-Meteo refuses the model list. Updates the
+    state in place. Returns True on success."""
+    headers = {"User-Agent": USER_AGENT}
     try:
-        response = await client.get(FORECAST_URL, params=params, headers={"User-Agent": USER_AGENT})
+        response = await client.get(FORECAST_URL, params=_request_params(state), headers=headers)
+        if response.status_code == 400 and not state.one_model:
+            logger.warning("Weather: Open-Meteo refused the model list (HTTP 400), using its own pick only")
+            state.one_model = True
+            response = await client.get(FORECAST_URL, params=_request_params(state), headers=headers)
     except httpx.HTTPError as e:
         logger.warning(f"Weather: request failed ({type(e).__name__})")
         return False

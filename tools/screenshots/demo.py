@@ -377,7 +377,7 @@ def build_weather(path, lat, lon):
             # Coolest around sunrise, warmest in the late afternoon.
             temperatures.append(round(17 + 7 * math.sin((hour + 1 - 10) / 24 * 2 * math.pi), 1))
     Path(path).write_text(json.dumps({
-        "version": 1, "lat": lat, "lon": lon, "fetched_at": time.time(),
+        "version": 2, "lat": lat, "lon": lon, "fetched_at": time.time(),
         "times": times, "radiation": radiation,
         "codes": codes, "temperatures": temperatures,
     }), encoding="utf-8")

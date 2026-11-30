@@ -19,9 +19,25 @@ HOUR = 3600
 NOW = 1_000_000 * HOUR + 1800   # half past some hour
 
 
-def answer(hours=(NOW - 1800, NOW + 1800, NOW + 5400)):
+def answer(hours=(NOW - 1800, NOW + 1800, NOW + 5400), radiation=None):
+    """Open-Meteo's answer to the model-list request. Like the real one it has
+    every variable for every model. radiation maps a model to its column, the
+    others forecast 100 / 200 / nothing. Only Open-Meteo's pick has the weather
+    and temperature the tests expect, the other models' would stand out."""
+    radiation = radiation or {}
+    hourly = {"time": list(hours)}
+    for model in (weather.SYMBOL_MODEL, *weather.RADIATION_MODELS):
+        pick = model == weather.SYMBOL_MODEL
+        hourly[f"shortwave_radiation_{model}"] = radiation.get(model, [100.0, 200.0, None])
+        hourly[f"weather_code_{model}"] = [3, 61, None] if pick else [95, 95, 95]
+        hourly[f"temperature_2m_{model}"] = [11.4, 12.56, None] if pick else [-40.0, -40.0, -40.0]
+    return {"hourly": hourly}
+
+
+def one_model_answer():
+    """The answer when only Open-Meteo's pick is asked for: no model names."""
     return {"hourly": {
-        "time": list(hours),
+        "time": [NOW - 1800, NOW + 1800, NOW + 5400],
         "shortwave_radiation": [100.0, 200.0, None],
         "weather_code": [3, 61, None],
         "temperature_2m": [11.4, 12.56, None],
@@ -40,10 +56,46 @@ class TestParseForecast:
     def test_a_good_answer_gives_its_columns(self):
         assert parse_forecast(answer())["radiation"] == [100.0, 200.0, None]
 
+    def test_the_radiation_is_the_mean_of_the_models(self):
+        columns = dict(zip(weather.RADIATION_MODELS, ([100.0, 0.0, None], [200.0, 0.0, None],
+                                                      [300.0, 0.0, None], [400.0, 0.0, None],
+                                                      [500.0, 10.0, None])))
+        assert parse_forecast(answer(radiation=columns))["radiation"] == [300.0, 2.0, None]
+
+    def test_open_meteos_pick_is_not_part_of_the_mean(self):
+        payload = answer(radiation={weather.SYMBOL_MODEL: [1000.0, 1000.0, 1000.0]})
+        assert parse_forecast(payload)["radiation"] == [100.0, 200.0, None]
+
+    def test_a_model_without_a_value_leaves_the_others(self):
+        first = weather.RADIATION_MODELS[0]
+        payload = answer(radiation={first: [None, 700.0, None]})
+        assert parse_forecast(payload)["radiation"] == [100.0, 300.0, None]
+
+    def test_a_model_missing_from_the_answer_leaves_the_others(self):
+        payload = answer(radiation={weather.RADIATION_MODELS[2]: [500.0, 200.0, None]})
+        del payload["hourly"][f"shortwave_radiation_{weather.RADIATION_MODELS[1]}"]
+        assert parse_forecast(payload)["radiation"] == [200.0, 200.0, None]
+
+    def test_weather_and_temperature_come_from_open_meteos_pick(self):
+        columns = parse_forecast(answer())
+        assert columns["codes"] == [3, 61, None]
+        assert columns["temperatures"] == [11.4, 12.56, None]
+
+    def test_the_answer_with_one_model_is_taken_as_is(self):
+        assert parse_forecast(one_model_answer()) == {
+            "times": [NOW - 1800, NOW + 1800, NOW + 5400], "radiation": [100.0, 200.0, None],
+            "codes": [3, 61, None], "temperatures": [11.4, 12.56, None],
+        }
+
     @pytest.mark.parametrize("payload", [
         None, [], {}, {"hourly": None}, {"hourly": {"time": []}},
         {"hourly": {"time": [], "shortwave_radiation": [], "weather_code": [], "temperature_2m": []}},
         {"hourly": {"time": [1, 2], "shortwave_radiation": [1], "weather_code": [1, 2], "temperature_2m": [1, 2]}},
+        {"hourly": {"time": [1], "shortwave_radiation_best_match": [1],
+                    "weather_code_best_match": [1], "temperature_2m_best_match": [1]}},
+        {"hourly": {"time": [1, 2], "shortwave_radiation_icon_seamless": [1],
+                    "weather_code_best_match": [1, 2], "temperature_2m_best_match": [1, 2]}},
+        {"hourly": {"time": [1], "shortwave_radiation_icon_seamless": [1], "temperature_2m_best_match": [1]}},
     ])
     def test_anything_else_is_refused(self, payload):
         assert parse_forecast(payload) is None
@@ -136,7 +188,35 @@ class TestPollOnce:
         query = seen[0].url.params
         assert query["latitude"] == "10.0" and query["longitude"] == "20.0"
         assert int(query["past_days"]) == weather.WINDOW_DAYS + 1
+        assert query["models"].split(",") == [weather.SYMBOL_MODEL, *weather.RADIATION_MODELS]
         assert seen[0].headers["user-agent"].startswith("ez1-monitor/")
+
+    async def test_a_refused_model_list_falls_back_to_open_meteos_pick(self, state, caplog):
+        caplog.set_level(logging.DEBUG, logger="app.weather")
+        state.lat, state.lon = 12.34, 56.78
+        seen = []
+        def handler(request):
+            seen.append("models" in request.url.params)
+            if "models" in request.url.params:
+                return httpx.Response(400, json={"error": True, "reason": "Invalid value"})
+            return httpx.Response(200, json=one_model_answer())
+        async with client_for(handler) as client:
+            assert await poll_once(state, client)
+            assert state.radiation == [100.0, 200.0, None] and state.one_model
+            assert await poll_once(state, client)
+        assert seen == [True, False, False]
+        assert "refused the model list" in caplog.text
+        assert "12.34" not in caplog.text and "56.78" not in caplog.text
+
+    async def test_a_refusal_of_both_requests_changes_nothing(self, state):
+        seen = []
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(400, json={"error": True})
+        async with client_for(handler) as client:
+            assert not await poll_once(state, client)
+        assert len(seen) == 2
+        assert state.fetched_at is None and not state.cache_path.exists()
 
     @pytest.mark.parametrize("response", [
         httpx.Response(429), httpx.Response(200, text="not json"), httpx.Response(200, json={"error": True}),
@@ -170,6 +250,17 @@ class TestCache:
         load_cache(fresh)
         assert fresh.fetched_at == NOW and fresh.radiation == state.radiation
 
+    def test_a_cache_from_before_the_model_mean_is_fetched_again(self, tmp_path):
+        state = filled()
+        state.cache_path = tmp_path / "w.json"
+        save_cache(state)
+        cached = json.loads(state.cache_path.read_text(encoding="utf-8"))
+        cached["version"] = 1
+        state.cache_path.write_text(json.dumps(cached), encoding="utf-8")
+        fresh = WeatherState(enabled=True, lat=10.0, lon=20.0, cache_path=state.cache_path)
+        load_cache(fresh)
+        assert fresh.fetched_at is None
+
     def test_another_place_starts_over(self, tmp_path):
         state = filled()
         state.cache_path = tmp_path / "w.json"
@@ -178,7 +269,9 @@ class TestCache:
         load_cache(fresh)
         assert fresh.fetched_at is None
 
-    @pytest.mark.parametrize("content", ["", "{broken", "[]", json.dumps({"version": 1, "lat": 10.0, "lon": 20.0})])
+    @pytest.mark.parametrize("content", [
+        "", "{broken", "[]", json.dumps({"version": weather.CACHE_VERSION, "lat": 10.0, "lon": 20.0}),
+    ])
     def test_a_damaged_cache_is_ignored(self, tmp_path, content):
         path = tmp_path / "w.json"
         path.write_text(content, encoding="utf-8")

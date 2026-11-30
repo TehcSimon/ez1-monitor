@@ -2,7 +2,7 @@
 
 Pure like day_figures.py and money.py. The target is what a clear day has
 recently delivered at this time of day: for every 5-minute slot the 90th
-percentile of the last three weeks, smoothed a little. It is learned from the
+percentile of the last two weeks, smoothed a little. It is learned from the
 plant's own history, so it needs no module data and already contains recurring
 shading (a privacy screen, a neighbouring roof).
 
@@ -16,16 +16,22 @@ delivers per W/m² of forecast radiation at each time of day, which is what
 turns the forecast into an expected curve. The sky comes from the forecast, the
 plant's orientation and shading from its own history.
 
-Measured on 139 real days, each estimated only from the days before it and
-with the forecast as it was published 24 hours earlier. Median error of today's
-total after 10 / 25 / 50 / 75 % of a clear day's energy:
+Measured on 153 real days from July to November, each estimated only from the
+days before it and with the forecast as it was published 24 hours earlier.
+Median error of today's total after 10 / 25 / 50 / 75 % of a clear day's
+energy:
 
-    without a forecast   28 / 16 / 8 / 4 %
-    with a forecast      14 / 12 / 7 / 4 %
+    without a forecast   29 / 16 / 9 / 4 %
+    with a forecast      11 /  9 / 7 / 3 %
 
-A forecast also gives an estimate before the first watt (16 % median), and for
-tomorrow it brings the 90th percentile of the error from 123 % (the average of
-the last three weeks) down to 56 %.
+A forecast also gives an estimate before the first watt (11 % median), and for
+tomorrow it brings the 90th percentile of the error from 147 % (the average of
+the last two weeks) down to 38 %, with a median of 11 %.
+
+The forecast radiation is the mean of five weather models (weather.py). The
+best single model changed from month to month, and the mean was within two
+points of it every month. Open-Meteo's own pick for the place gave 17 % and
+59 % for tomorrow, and 16 % before the first watt.
 """
 import calendar
 from datetime import date, datetime
@@ -35,7 +41,12 @@ BIN_SECONDS = 300
 BINS = 86400 // BIN_SECONDS
 BINS_PER_HOUR = 3600 / BIN_SECONDS
 
-WINDOW_DAYS = 21
+# Two weeks rather than three. What a plant delivers per W/m² drifts with the
+# season, as the sun sinks into the shade of its surroundings in autumn and
+# climbs out of it in spring, and a shorter window follows sooner: tomorrow's
+# estimate ran 12 % high in October and November with three weeks, 9 % with
+# two. Ten days or fewer, and the 90th percentile is the single best day.
+WINDOW_DAYS = 14
 # Fewer days than this and the percentile is little more than the best day.
 MIN_LEARNED_DAYS = 7
 PERCENTILE = 0.9
